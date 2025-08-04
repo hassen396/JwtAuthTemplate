@@ -124,6 +124,7 @@ namespace JwtAuthApi.Controllers
         //generate a access token
         private JwtSecurityToken GenerateAccessToken(User user)
         {
+            
             var claims = new[]
             {
                 // new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
@@ -139,7 +140,7 @@ namespace JwtAuthApi.Controllers
                 issuer: _configuration["Jwt:Issuer"],
                 audience: _configuration["Jwt:Audience"],
                 claims: claims,
-                expires: DateTime.UtcNow.AddHours(1),
+                expires: DateTime.UtcNow.AddMinutes(5),
                 signingCredentials: creds
             );
             return accessToken;
