@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Text.Json.Serialization;
 
 namespace JwtAuthApi.Models;
 
@@ -14,5 +15,7 @@ public class RefreshToken
 
     [ForeignKey("User")]
     public Guid UserId { get; set; }
+
+    [JsonIgnore]
     public User User { get; set; } = null!;
 }

@@ -4,12 +4,8 @@ using JwtAuthApi.DTOs;
 using JwtAuthApi.Models;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.IdentityModel.Tokens;
-using System.Text;
 using Microsoft.AspNetCore.Authorization;
-using JwtAuthApi.Data;
-using System.Security.Cryptography;
-using Microsoft.EntityFrameworkCore;
+using JwtAuthApi.Interfaces;
 
 namespace JwtAuthApi.Controllers
 {
@@ -18,15 +14,18 @@ namespace JwtAuthApi.Controllers
     public class AuthController : ControllerBase
     {
         private readonly UserManager<User> _userManager;
-        private readonly IConfiguration _configuration;
+        // private readonly IConfiguration _configuration;
+        private readonly IAuthRepo _authRepo;
+        private readonly IAuthService _authService;
 
-        private readonly ApplicationDbContext _context;
-
-        public AuthController(UserManager<User> userManager, IConfiguration configuration, ApplicationDbContext context)
+        public AuthController(
+            UserManager<User> userManager,
+            IAuthRepo authRepo,
+            IAuthService authService)
         {
             _userManager = userManager;
-            _configuration = configuration;
-            _context = context;
+            _authRepo = authRepo;
+            _authService = authService;
         }
 
 
@@ -57,7 +56,7 @@ namespace JwtAuthApi.Controllers
                 return Unauthorized();
             }
 
-            var accessToken = GenerateAccessToken(user);
+            var accessToken = _authService.GenerateAccessToken(user);
             var refreshToken = await CreateAndStoreRefreshToken(user.Id);
 
             // Set the refresh token in a secure, HttpOnly cookie
@@ -76,15 +75,10 @@ namespace JwtAuthApi.Controllers
         /// </returns>
         private async Task<RefreshToken> CreateAndStoreRefreshToken(Guid userId)
         {
-            var refreshToken = new RefreshToken
-            {
-                Token = GenerateSecureTokenString(), // or a more secure method
-                Expires = DateTime.UtcNow.AddDays(7),
-                UserId = userId
-            };
+            // Delete expired refresh tokens for this user
+            await _authRepo.GetExpiredRefreshTokensAsync(userId);
 
-            _context.RefreshTokens.Add(refreshToken);
-            await _context.SaveChangesAsync();
+            var refreshToken = await _authRepo.AddRefreshTokenAsync(userId);
             SetRefreshTokenCookie(refreshToken);
             return refreshToken;
         }
@@ -104,49 +98,6 @@ namespace JwtAuthApi.Controllers
         }
 
 
-
-        private static string GenerateSecureTokenString()
-        {
-            // 32 bytes will give us 256 bits which is a good size for a token
-            var randomNumber = new byte[32];
-
-            using (var rng = RandomNumberGenerator.Create())
-            {
-                rng.GetBytes(randomNumber);
-                return Convert.ToBase64String(randomNumber)
-                    .Replace("/", "_")  // Replace URL unsafe characters
-                    .Replace("+", "-")
-                    .TrimEnd('=');      // Remove padding for cleaner URLs
-            }
-        }
-
-
-        //generate a access token
-        private JwtSecurityToken GenerateAccessToken(User user)
-        {
-            
-            var claims = new[]
-            {
-                // new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
-                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
-                new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
-                new Claim(ClaimTypes.Email, user.Email!),
-            };
-
-            var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_configuration["Jwt:Key"]!));
-            var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-
-            var accessToken = new JwtSecurityToken(
-                issuer: _configuration["Jwt:Issuer"],
-                audience: _configuration["Jwt:Audience"],
-                claims: claims,
-                expires: DateTime.UtcNow.AddMinutes(5),
-                signingCredentials: creds
-            );
-            return accessToken;
-            // return Ok(new { accessToken = new JwtSecurityTokenHandler().WriteToken(accessToken) });
-
-        }
 
 
         [HttpGet("profile")]
@@ -174,43 +125,23 @@ namespace JwtAuthApi.Controllers
         }
 
 
-        [HttpPost("refresh")]
+        [HttpPost("refresh-token")]
         public async Task<IActionResult> RefreshToken()
         {
             var refreshTokenString = Request.Cookies["X-Refresh-Token"];
 
             if (string.IsNullOrEmpty(refreshTokenString))
-                return Unauthorized("Invalid Cookie: Missng refresh token");
+                return Unauthorized(new { Message = "Missing refresh token."});
 
-            var storedToken = await _context.RefreshTokens
-            .Include(rt => rt.User)
-            .SingleOrDefaultAsync(rt => rt.Token == refreshTokenString);
-            if (storedToken == null || storedToken.Expires <= DateTime.UtcNow || storedToken.IsRevoked)
+                var result = await _authService.RefreshTokenAsync(refreshTokenString);
+
+            if (!result.IsSuccess)
             {
-                //since this could be a try to compromize i should revoked all active ref tokens
-                return Unauthorized("Invalid or expired refresh token.");
+                // The service provides the reason, so the controller doesn't need to know why.
+                return Unauthorized(new { message = result.ErrorMessage });
             }
-
-
-
-            var user = await _userManager.FindByIdAsync(storedToken.UserId.ToString());
-            if (user == null)
-            {
-                return Unauthorized("User not found.");
-            }
-            //Revoke the old token
-            storedToken.IsRevoked = true;
-            await _context.SaveChangesAsync();
-
-            //Issue new access and refresh token
-            var newAccessToken = GenerateAccessToken(user);
-            var newRefreshToken = await CreateAndStoreRefreshToken(user.Id);
-
-            //Set the new refresh token in the cookie
-            SetRefreshTokenCookie(newRefreshToken);
-
-            return Ok(new { accessToken = new JwtSecurityTokenHandler().WriteToken(newAccessToken) });
-
+            SetRefreshTokenCookie(result.NewRefreshToken!);
+            return Ok(new { accessToken = result.AccessToken });
         }
 
 
@@ -234,19 +165,15 @@ namespace JwtAuthApi.Controllers
             if (string.IsNullOrEmpty(refreshTokenString))
                 return BadRequest("no refresh token to invalidate");
 
-            var storedToken = await _context.RefreshTokens
-                .SingleOrDefaultAsync(rt => rt.Token == refreshTokenString);
-
+            var storedToken = await _authRepo.GetRefreshTokenAsync(refreshTokenString);
             if (storedToken != null)
             {
-                storedToken.IsRevoked = true;
-                _context.Update(storedToken);//optional and can be removed, cause ef trucks it automatically
-                await _context.SaveChangesAsync();
+                _authRepo.RevokeTokenAsync(refreshTokenString);
             }
 
-                Response.Cookies.Delete("X-Refresh-Token");
+            Response.Cookies.Delete("X-Refresh-Token");
 
-                return Ok(new { message = "Logout successfully"});
+            return Ok(new { message = "Logout successfully" });
         }
 
     }

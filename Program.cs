@@ -1,14 +1,19 @@
 using System.Text;
 using JwtAuthApi.Data;
 using JwtAuthApi.Models;
+using JwtAuthApi.Repositories;
+using JwtAuthApi.Interfaces;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
+using JwtAuthApi.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.Services.AddScoped<IAuthRepo, AuthRepo>();
+builder.Services.AddScoped<IAuthService, AuthService>();
 // Add services to the container.
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddControllers();
@@ -23,8 +28,6 @@ builder.Services.AddIdentity<User, IdentityRole<Guid>>(options =>
     options.Password.RequiredUniqueChars = 0;
     options.Password.RequiredLength = 4;
     options.Password.RequireNonAlphanumeric = false;
-
-
 }
 ).
 AddEntityFrameworkStores<ApplicationDbContext>().
